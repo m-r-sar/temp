@@ -103,23 +103,32 @@ def cmd_config(a):
     print("HTTP", st, json.dumps(js))
 
 
+def tx_rows(limit):
+    st, rows, _ = http("GET", "/admin/tx_log?limit=%d" % limit)
+    if st != 200 or not isinstance(rows, list):
+        print("Магазин недоступний або повернув помилку (HTTP %s): %s" % (st, rows), file=sys.stderr)
+        return None
+    return rows
+
+
 def cmd_txlog(a):
-    st, rows, _ = http("GET", "/admin/tx_log?limit=%d" % a.limit)
+    rows = tx_rows(a.limit)
+    if rows is None:
+        return
     print("%-38s %-8s %-6s %-8s %s" % ("tx_id", "state", "wh_ack", "bank_ack", "decided_at"))
     for r in reversed(rows or []):
         print("%-38s %-8s %-6s %-8s %s" % (r["tx_id"], r["state"], r["wh_ack"], r["bank_ack"], r["decided_at"]))
 
 
 def cmd_last_tx(_):
-    st, rows, _ = http("GET", "/admin/tx_log?limit=1")
+    rows = tx_rows(1)
     if not rows:
-        sys.exit("tx_log порожній")
+        sys.exit("tx_log порожній або Магазин недоступний")
     print(rows[0]["tx_id"])
 
 
 def cmd_tx_ids(_):
-    st, rows, _ = http("GET", "/admin/tx_log?limit=200")
-    for r in reversed(rows or []):
+    for r in reversed(tx_rows(200) or []):
         print(r["tx_id"])
 
 
@@ -309,6 +318,10 @@ def cmd_scenario(a):
 
 def main():
     global BASE
+    try:  # Windows: UTF-8 і LF замість cp125x і CRLF (інакше tx_id у bash матиме зайвий \r)
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    except Exception:  # noqa: BLE001
+        pass
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("state").set_defaults(fn=cmd_state)

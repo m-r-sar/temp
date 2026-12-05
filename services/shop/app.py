@@ -26,7 +26,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify, request
 
-from common import Pool, init_database, run_tx, serve, env, log
+from common import Pool, init_database, run_tx, serve, env, log, fetch_all
 
 PORT = int(env("PORT", "8080"))
 WAREHOUSE_URL = env("WAREHOUSE_URL", "http://127.0.0.1:8081").rstrip("/")
@@ -212,18 +212,19 @@ def send_decision(tx_id, decision, to_wh=True, to_bank=True, timeout=(2, 3)):
 # Фонове доведення рішень до учасників + дозапис чеків
 # ----------------------------------------------------------------------
 def finisher_pass():
-    rows = run_tx(pool, lambda cur: (
-        cur.execute("SELECT tx_id, state, wh_ack, bank_ack FROM tx_log "
-                    "WHERE state IN ('COMMIT','ABORT') AND (wh_ack=0 OR bank_ack=0) "
-                    "ORDER BY created_at LIMIT 50") or cur.fetchall()))
+    rows = run_tx(pool, lambda cur: fetch_all(
+        cur, "SELECT tx_id, state, wh_ack, bank_ack FROM tx_log "
+             "WHERE state IN ('COMMIT','ABORT') AND (wh_ack=0 OR bank_ack=0) "
+             "AND decided_at < NOW(3) - INTERVAL 2 SECOND "
+             "ORDER BY created_at LIMIT 50"))
     for r in rows:
         log.info("finisher: re-sending %s for tx %s (wh_ack=%s bank_ack=%s)",
                  r["state"], r["tx_id"], r["wh_ack"], r["bank_ack"])
         send_decision(r["tx_id"], r["state"], to_wh=not r["wh_ack"], to_bank=not r["bank_ack"])
     if S3_BUCKET:
-        pending = run_tx(pool, lambda cur: (
-            cur.execute("SELECT order_id FROM orders WHERE status='CONFIRMED' AND receipt=0 LIMIT 50")
-            or cur.fetchall()))
+        pending = run_tx(pool, lambda cur: fetch_all(
+            cur, "SELECT order_id FROM orders WHERE status='CONFIRMED' AND receipt=0 "
+                 "AND updated_at < NOW(3) - INTERVAL 3 SECOND LIMIT 50"))
         for r in pending:
             write_receipt(r["order_id"])
 
@@ -239,14 +240,12 @@ def finisher_loop():
 
 def recover():
     """Відновлення координатора після перезапуску (читає журнал tx_log)."""
-    started = run_tx(pool, lambda cur: (
-        cur.execute("SELECT tx_id FROM tx_log WHERE state='STARTED'") or cur.fetchall()))
+    started = run_tx(pool, lambda cur: fetch_all(cur, "SELECT tx_id FROM tx_log WHERE state='STARTED'"))
     for r in started:
         log.warning("RECOVERY: tx %s is STARTED without decision -> ABORT", r["tx_id"])
         write_decision(r["tx_id"], "ABORT", "coordinator_crash")
-    incomplete = run_tx(pool, lambda cur: (
-        cur.execute("SELECT tx_id, state FROM tx_log WHERE state IN ('COMMIT','ABORT') "
-                    "AND (wh_ack=0 OR bank_ack=0)") or cur.fetchall()))
+    incomplete = run_tx(pool, lambda cur: fetch_all(
+        cur, "SELECT tx_id, state FROM tx_log WHERE state IN ('COMMIT','ABORT') AND (wh_ack=0 OR bank_ack=0)"))
     for r in incomplete:
         log.warning("RECOVERY: tx %s has decision %s, not acknowledged by all -> will re-send", r["tx_id"], r["state"])
     # замовлення без tx_log (режим simple), перервані збоєм

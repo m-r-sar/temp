@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ./up.sh - піднімає всю систему однією командою (AWS Academy Learner Lab, us-east-1):
+# ./up.sh - піднімає ВСЮ систему однією командою (AWS Academy Learner Lab, us-east-1):
 #   key pair, security groups, S3-бакет, RDS MySQL, 3 x EC2 (Склад, Банк, Магазин).
 # Єдиний ручний крок: оновити облікові дані Learner Lab (~/.aws/credentials) на початку сесії.
 #
@@ -15,7 +15,7 @@ export AWS_PAGER=""
 PREFIX=lab6
 INSTANCE_TYPE="${INSTANCE_TYPE:-t3.micro}"
 DB_CLASS="${DB_CLASS:-db.t3.micro}"
-REPO_URL="${REPO_URL:-https://github.com/m-r-sar/temp}"
+REPO_URL="${REPO_URL:-}"
 STATE=./state.env
 KEY_NAME="$PREFIX-key"
 KEY_FILE="./$KEY_NAME.pem"
@@ -24,7 +24,7 @@ save() { echo "$1=$2" >> "$STATE"; }
 log()  { echo "[$(date +%H:%M:%S)] $*"; }
 
 if [ -f "$STATE" ]; then
-  echo "Знайдено $STATE - система вже піднята"
+  echo "Знайдено $STATE - система вже піднята (або попередній запуск не завершився)."
   echo "Спершу виконайте ./down.sh"; exit 1
 fi
 
@@ -91,11 +91,12 @@ for sg in "$SG_SHOP" "$SG_WH" "$SG_BANK"; do allow_sg "$SG_RDS" 3306 "$sg"; done
 log "Security groups готові"
 
 # ---- S3 + код ------------------------------------------------------------
-aws s3api create-bucket --bucket "$BUCKET" >/dev/null
+aws s3api create-bucket --bucket "$BUCKET" >/dev/null     # us-east-1: без LocationConstraint
 aws s3api put-bucket-tagging --bucket "$BUCKET" --tagging "TagSet=[{Key=Project,Value=$PREFIX}]" >/dev/null || true
-CODE_TGZ="$(mktemp -d)/code.tar.gz"
+CODE_TGZ="./code.tar.gz"   # відносний шлях: aws.exe у Git Bash не розуміє /tmp/...
 tar czf "$CODE_TGZ" -C "$ROOT" --exclude='__pycache__' services
 aws s3 cp "$CODE_TGZ" "s3://$BUCKET/code/code.tar.gz" >/dev/null
+rm -f "$CODE_TGZ"
 log "S3 бакет $BUCKET створено, код завантажено"
 
 # ---- RDS -------------------------------------------------------------------
@@ -171,7 +172,7 @@ EOF
 
 launch() {  # name svc port sg extra
   local name="$1" svc="$2" port="$3" sg="$4" extra="$5" ud
-  ud=$(mktemp)
+  ud="./userdata.$svc.sh"
   make_user_data "$svc" "$port" "$extra" > "$ud"
   aws ec2 run-instances --image-id "$AMI_ID" --instance-type "$INSTANCE_TYPE" --key-name "$KEY_NAME" \
     --subnet-id "$SUBNET_ID" --security-group-ids "$sg" --associate-public-ip-address \
@@ -180,6 +181,7 @@ launch() {  # name svc port sg extra
     --user-data "file://$ud" \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=Project,Value=$PREFIX}]" \
     --query 'Instances[0].InstanceId' --output text
+  rm -f "$ud"
 }
 
 # ---- інстанси: Склад і Банк, потім Магазин (йому потрібні їхні приватні IP) ---

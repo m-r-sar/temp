@@ -152,6 +152,12 @@ def run_tx(pool, fn, attempts=4):
                 raise
 
 
+def fetch_all(cur, sql, args=None):
+    """execute() повертає КІЛЬКІСТЬ рядків (int), а не дані - тому окремий helper."""
+    cur.execute(sql, args)
+    return cur.fetchall()
+
+
 def serve(app, port):
     threads = int(env("THREADS", "64"))
     try:
