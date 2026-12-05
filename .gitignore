@@ -1,0 +1,12 @@
+*.pem
+deploy/state.env
+*.tfstate
+*.tfstate.*
+.terraform/
+.env
+*.env
+!deploy/.keep
+
+reports/
+__pycache__/
+*.pyc
