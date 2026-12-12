@@ -3,19 +3,19 @@
 #   key pair, security groups, S3-бакет, RDS MySQL, 3 x EC2 (Склад, Банк, Магазин).
 # Єдиний ручний крок: оновити облікові дані Learner Lab (~/.aws/credentials) на початку сесії.
 #
-# Необов'язкові змінні:  REPO_URL=https://github.com/<you>/<repo>.git  (інакше код іде через S3)
-#                        DB_PASSWORD=...  SSH_CIDR=1.2.3.4/32  INSTANCE_TYPE=t3.micro
+# Код на EC2 береться через git clone (user data). Адреса репозиторію: змінна REPO_URL
+# (https://github.com/<you>/<repo>.git) або автоматично з `git remote origin` цього репозиторію.
+# Необов'язкові змінні: DB_PASSWORD=...  SSH_CIDR=1.2.3.4/32  INSTANCE_TYPE=t3.micro
 set -euo pipefail
-export MSYS_NO_PATHCONV=1            # Git Bash: не перетворювати /aws/... у шляхи Windows
+export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")"
-ROOT="$(cd .. && pwd)"
 
 export AWS_DEFAULT_REGION=us-east-1
 export AWS_PAGER=""
 PREFIX=lab6
 INSTANCE_TYPE="${INSTANCE_TYPE:-t3.micro}"
 DB_CLASS="${DB_CLASS:-db.t3.micro}"
-REPO_URL="${REPO_URL:-}"
+REPO_URL="${REPO_URL:-$(git remote get-url origin 2>/dev/null || true)}"
 STATE=./state.env
 KEY_NAME="$PREFIX-key"
 KEY_FILE="./$KEY_NAME.pem"
@@ -90,14 +90,10 @@ for sg in "$SG_SHOP" "$SG_WH" "$SG_BANK"; do allow_cidr "$sg" 22 "$SSH_CIDR"; do
 for sg in "$SG_SHOP" "$SG_WH" "$SG_BANK"; do allow_sg "$SG_RDS" 3306 "$sg"; done   # RDS - лише від сервісів
 log "Security groups готові"
 
-# ---- S3 + код ------------------------------------------------------------
+# ---- S3 ------------------------------------------------------------
 aws s3api create-bucket --bucket "$BUCKET" >/dev/null     # us-east-1: без LocationConstraint
 aws s3api put-bucket-tagging --bucket "$BUCKET" --tagging "TagSet=[{Key=Project,Value=$PREFIX}]" >/dev/null || true
-CODE_TGZ="./code.tar.gz"   # відносний шлях: aws.exe у Git Bash не розуміє /tmp/...
-tar czf "$CODE_TGZ" -C "$ROOT" --exclude='__pycache__' services
-aws s3 cp "$CODE_TGZ" "s3://$BUCKET/code/code.tar.gz" >/dev/null
-rm -f "$CODE_TGZ"
-log "S3 бакет $BUCKET створено, код завантажено"
+log "S3 бакет $BUCKET створено"
 
 # ---- RDS -------------------------------------------------------------------
 aws rds create-db-subnet-group --db-subnet-group-name "$PREFIX-subnets" \
@@ -129,13 +125,7 @@ set -x
 export HOME=/root
 dnf install -y python3-pip git mariadb105
 pip3 install flask pymysql cryptography requests boto3 waitress
-mkdir -p /opt/lab6
-if [ -n "$REPO_URL" ]; then
-  git clone "$REPO_URL" /opt/lab6
-else
-  aws s3 cp s3://$BUCKET/code/code.tar.gz /tmp/code.tar.gz --region us-east-1
-  tar xzf /tmp/code.tar.gz -C /opt/lab6
-fi
+git clone "$REPO_URL" /opt/lab6
 cat > /etc/lab6.env <<'ENVEOF'
 PORT=$port
 DB_HOST=$DB_HOST

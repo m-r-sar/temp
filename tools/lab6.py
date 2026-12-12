@@ -14,7 +14,7 @@
   sale [--users 20]           одночасний розпродаж: u1..uN купують по 1 станції (+ перевірки)
   double [--user u1]          «подвійне натискання»: два одночасні замовлення одного покупця
   check                       перевірки розділу 8 (код виходу 0 = усе гаразд)
-  scenario 1.1|1.2|1.3|2.6    готові сценарії (HTTP-частина)
+  compare                     сценарій 2.6: порівняння рівня 1 і 2PC
 """
 import argparse
 import json
@@ -278,42 +278,20 @@ def setup(mode, naive=False, delay=0):
         sys.exit("reset не пройшов - перевірте сервіси")
 
 
-def cmd_scenario(a):
-    sid = a.id
-    if sid == "1.1":
-        setup("simple")
-        print("\n--- POST /orders u1 ---")
-        st, js, dt = http("POST", "/orders", {"user": "u1", "product": "p1", "qty": 1})
-        print("HTTP", st, js)
-        print("\n--- GET /orders/{id} ---")
-        pp(http("GET", "/orders/%s" % js["order_id"])[1])
-        print("\n--- GET /state ---")
-        pp(http("GET", "/state")[1])
-    elif sid == "1.2":
-        for naive in (True, False):
-            setup("simple", naive=naive)
-            do_sale(20, "Сценарій 1.2, %s версія резервування" % ("НАЇВНА (SELECT + пауза + UPDATE)" if naive else "АТОМАРНА (UPDATE ... WHERE qty >= N)"))
-        print("\nОчікування правильної версії: 10 x 201, 10 x 409, залишок 0, списано 10000.")
-    elif sid == "1.3":
-        setup("simple")
-        print("Подвійне натискання u1 (рівень 1):")
-        do_double("u1")
-    elif sid == "2.6":
-        print("Порівняння середнього часу одного замовлення (5 послідовних покупок):")
-        setup("simple")
-        t1 = seq_latency()
-        setup("2pc")
-        t2 = seq_latency()
-        setup("simple")
-        _, avg1, _ = do_sale(20, "Рівень 1 (без 2PC), розпродаж")
-        setup("2pc")
-        _, avg2, ok = do_sale(20, "Рівень 2 (2PC), розпродаж")
-        print("\n=== ПІДСУМОК ПОРІВНЯННЯ ===")
-        print("послідовно, 1 замовлення: рівень 1 = %.3f с, 2PC = %.3f с (x%.1f)" % (t1, t2, t2 / t1 if t1 else 0))
-        print("розпродаж, середній час:  рівень 1 = %.3f с, 2PC = %.3f с" % (avg1, avg2))
-        print("перевірки 2PC:", "PASS" if ok else "FAIL")
-    else:
-        sys.exit("Невідомий сценарій. Для 2.1-2.5 використовуйте tools/run_scenarios.sh")
+def cmd_compare(_):
+    """Сценарій 2.6: порівняння рівня 1 і 2PC."""
+    setup("simple")
+    t1 = seq_latency()
+    setup("2pc")
+    t2 = seq_latency()
+    setup("simple")
+    _, avg1, _ = do_sale(20, "Рівень 1 (без 2PC), розпродаж")
+    setup("2pc")
+    _, avg2, ok = do_sale(20, "Рівень 2 (2PC), розпродаж")
+    print("\n=== ПІДСУМОК ПОРІВНЯННЯ ===")
+    print("послідовно, 1 замовлення: рівень 1 = %.3f с, 2PC = %.3f с" % (t1, t2))
+    print("розпродаж, середній час:  рівень 1 = %.3f с, 2PC = %.3f с" % (avg1, avg2))
+    print("перевірки 2PC:", "PASS" if ok else "FAIL")
 
 
 def main():
@@ -350,9 +328,7 @@ def main():
     d.add_argument("--user", default="u1")
     d.set_defaults(fn=cmd_double)
     sub.add_parser("check").set_defaults(fn=cmd_check)
-    sc = sub.add_parser("scenario")
-    sc.add_argument("id", choices=["1.1", "1.2", "1.3", "2.6"])
-    sc.set_defaults(fn=cmd_scenario)
+    sub.add_parser("compare").set_defaults(fn=cmd_compare)
     args = p.parse_args()
     BASE = base_url()
     args.fn(args)

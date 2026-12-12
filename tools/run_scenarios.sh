@@ -37,17 +37,25 @@ wait_up() {  # чекаємо /health Магазину після перезап
 sleep_msg() { echo "(чекаю $1 с: $2)"; sleep "$1"; }
 
 # ---------------------------------------------------------------- 1.x
+prep1() { L6 config --mode simple --delay 0 --naive "${1:-off}" >/dev/null; L6 reset; }
+
 s1_1() {
   hdr "Сценарій 1.1. Звичайна покупка (рівень 1)"
-  L6 scenario 1.1
+  prep1
+  step "POST /orders u1"; OUT=$(L6 buy --user u1); echo "$OUT"
+  ID=$(echo "$OUT" | sed -n 's/.*"order_id": "\([^"]*\)".*/\1/p')
+  step "GET /orders/$ID"; curl -s "$SHOP_URL/orders/$ID"; echo
+  step "GET /state"; L6 state
   step "Чеки в S3"
   aws s3 ls "s3://$BUCKET/receipts/" --region us-east-1
-  for k in $(aws s3 ls "s3://$BUCKET/receipts/" --region us-east-1 | awk '{print $4}'); do
-    aws s3 cp "s3://$BUCKET/receipts/$k" - --region us-east-1; echo
-  done
+  aws s3 cp "s3://$BUCKET/receipts/$ID.json" - --region us-east-1; echo
 }
-s1_2() { hdr "Сценарій 1.2. Розпродаж: наївна і атомарна версії"; L6 scenario 1.2; }
-s1_3() { hdr "Сценарій 1.3. Подвійне натискання"; L6 scenario 1.3; }
+s1_2() {
+  hdr "Сценарій 1.2. Розпродаж: наївна і атомарна версії"
+  prep1 on;  L6 sale --users 20 --label "НАЇВНЕ резервування (SELECT + пауза + UPDATE)"
+  prep1 off; L6 sale --users 20 --label "АТОМАРНЕ резервування (UPDATE ... WHERE qty >= N)"
+}
+s1_3() { hdr "Сценарій 1.3. Подвійне натискання"; prep1; L6 double --user u1; }
 
 # ---------------------------------------------------------------- 2.x
 prep2pc() { L6 config --mode 2pc --delay 0 --naive off >/dev/null; L6 reset; }
@@ -89,9 +97,6 @@ s2_3() {
   sleep_msg 5 "обидва учасники мають бути PREPARED"
   TX=$(L6 last-tx | tr -d '\r'); echo "tx_id = $TX"
   step "ДО збою: tx_log і стан учасників"; L6 txlog; show_tx "$TX"
-  step "Прямо в БД учасників (колонка state)"
-  "$DEPLOY/db.sh" warehouse "SELECT tx_id,item,amount,state FROM tx" || true
-  "$DEPLOY/db.sh" bank "SELECT tx_id,item,amount,state FROM tx" || true
   step "SIGKILL Магазину"
   SSH shop "sudo systemctl kill -s SIGKILL shop"
   sleep 3; wait_up && echo "Магазин перезапущено systemd (Restart=always)"
@@ -113,10 +118,9 @@ s2_4() {
   SSH bank "sudo systemctl stop bank"; echo "Банк ЗУПИНЕНО"
   sleep_msg 32 "закінчується затримка, координатор записує COMMIT"
   step "Відповідь клієнта u4"; cat "$REPORTS/bg-2.4-$TS.out" 2>/dev/null
-  step "Поки Банк зупинений: tx_log (COMMIT, bank_ack=0), Склад, Банк (БД)"
+  step "Поки Банк зупинений: tx_log (COMMIT, bank_ack=0), Склад"
   L6 txlog; echo -n "Склад: "; wh_tx "$TX"
-  echo "Банк недоступний по HTTP, але рядок у БД зберігся:"
-  "$DEPLOY/db.sh" bank "SELECT tx_id,item,amount,state FROM tx" || true
+  echo "Банк недоступний по HTTP; його стан PREPARED зберігається в його БД і буде видно після запуску."
   sleep_msg 30 "Банк лежить ~1 хвилину; координатор повторює commit кожні 5 с"
   step "Запускаю Банк"; SSH bank "sudo systemctl start bank"
   echo -n "Банк одразу після старту: "; bank_tx "$TX"
@@ -140,11 +144,9 @@ s2_5() {
   sleep_msg 4 "u10 «завис» у вікні між фазами"
   TX=$(L6 last-tx | tr -d '\r'); echo "tx_id u10 = $TX"
   step "4) стан учасників під час затримки (обидва PREPARED)"; show_tx "$TX"
-  L6 state | head -25
+  L6 state | grep -A2 '"stock"'
   step "5) замовлення u11 -> 409, хоча остання станція ще не продана (її утримує PREPARED)"
   L6 buy --user u11
-  step "Склад у БД: qty=0, а u10 ще не отримав відповідь"
-  "$DEPLOY/db.sh" warehouse "SELECT product,qty FROM stock; SELECT tx_id,state FROM tx WHERE state='PREPARED'" || true
   sleep_msg 62 "чекаємо завершення затримки"
   step "6) відповідь u10 (очікуємо 201)"; cat "$REPORTS/bg-2.5-$TS.out"
   L6 config --delay 0 >/dev/null
@@ -156,7 +158,7 @@ s2_5() {
   echo "зафіксувати COMMIT). Тому він чекає координатора -> блокування ресурсів."
 }
 
-s2_6() { hdr "Сценарій 2.6. Розпродаж через 2PC + порівняння з рівнем 1"; L6 scenario 2.6; }
+s2_6() { hdr "Сценарій 2.6. Розпродаж через 2PC + порівняння з рівнем 1"; L6 compare; }
 
 run() {
   case "$1" in

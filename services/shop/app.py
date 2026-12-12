@@ -55,7 +55,7 @@ DDL = [
     "CREATE TABLE IF NOT EXISTS orders ("
     " order_id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(32) NOT NULL,"
     " product VARCHAR(32) NOT NULL, qty INT NOT NULL, amount INT NOT NULL,"
-    " status VARCHAR(16) NOT NULL, reason VARCHAR(64) NULL, receipt TINYINT NOT NULL DEFAULT 0,"
+    " status VARCHAR(16) NOT NULL, reason VARCHAR(64) NULL,"
     " created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
     " updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),"
     " INDEX idx_status (status)) ENGINE=InnoDB",
@@ -117,7 +117,7 @@ def s3():
 
 
 def write_receipt(order_id):
-    """Чек receipts/<order_id>.json. Якщо S3 недоступний, finisher повторить пізніше."""
+    """Чек receipts/<order_id>.json (best effort: збій S3 не скасовує підтверджене замовлення)."""
     if not S3_BUCKET:
         return True
     try:
@@ -134,10 +134,9 @@ def write_receipt(order_id):
         s3().put_object(Bucket=S3_BUCKET, Key="receipts/%s.json" % order_id,
                         Body=json.dumps(body, ensure_ascii=False, indent=2).encode("utf-8"),
                         ContentType="application/json")
-        run_tx(pool, lambda cur: cur.execute("UPDATE orders SET receipt=1 WHERE order_id=%s", (order_id,)))
         return True
     except Exception as exc:
-        log.warning("receipt for %s failed (%s) - will retry in background", order_id, exc)
+        log.warning("receipt for %s failed: %s", order_id, exc)
         return False
 
 
@@ -209,7 +208,7 @@ def send_decision(tx_id, decision, to_wh=True, to_bank=True, timeout=(2, 3)):
 
 
 # ----------------------------------------------------------------------
-# Фонове доведення рішень до учасників + дозапис чеків
+# Фонове доведення рішень до учасників
 # ----------------------------------------------------------------------
 def finisher_pass():
     rows = run_tx(pool, lambda cur: fetch_all(
@@ -221,12 +220,6 @@ def finisher_pass():
         log.info("finisher: re-sending %s for tx %s (wh_ack=%s bank_ack=%s)",
                  r["state"], r["tx_id"], r["wh_ack"], r["bank_ack"])
         send_decision(r["tx_id"], r["state"], to_wh=not r["wh_ack"], to_bank=not r["bank_ack"])
-    if S3_BUCKET:
-        pending = run_tx(pool, lambda cur: fetch_all(
-            cur, "SELECT order_id FROM orders WHERE status='CONFIRMED' AND receipt=0 "
-                 "AND updated_at < NOW(3) - INTERVAL 3 SECOND LIMIT 50"))
-        for r in pending:
-            write_receipt(r["order_id"])
 
 
 def finisher_loop():
