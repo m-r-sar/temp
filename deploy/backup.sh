@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# ./backup.sh - резервна копія баз shop, warehouse, bank (mysqldump) у S3:
-#   s3://<bucket>/backups/<дата-час>/<db>.sql.gz
-# Виконується НА інстансі Магазину (там є клієнт mysqldump і роль LabInstanceProfile для S3).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")"

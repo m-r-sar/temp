@@ -7,8 +7,9 @@
 # (https://github.com/<you>/<repo>.git) або автоматично з `git remote origin` цього репозиторію.
 # Необов'язкові змінні: DB_PASSWORD=...  SSH_CIDR=1.2.3.4/32  INSTANCE_TYPE=t3.micro
 set -euo pipefail
-export MSYS_NO_PATHCONV=1
+export MSYS_NO_PATHCONV=1            # Git Bash: не перетворювати /aws/... у шляхи Windows
 cd "$(dirname "$0")"
+aws() { command aws "$@" | tr -d '\r'; }   # aws.exe у Git Bash друкує CRLF
 
 export AWS_DEFAULT_REGION=us-east-1
 export AWS_PAGER=""
@@ -24,13 +25,12 @@ save() { echo "$1=$2" >> "$STATE"; }
 log()  { echo "[$(date +%H:%M:%S)] $*"; }
 
 if [ -f "$STATE" ]; then
-  echo "Знайдено $STATE - система вже піднята (або попередній запуск не завершився)."
-  echo "Спершу виконайте ./down.sh"; exit 1
+  echo "Знайдено $STATE - система вже піднята."; exit 1
 fi
 
-log "Перевірка облікових даних AWS..."
+log "Перевірка облікових даних AWS"
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text) || {
-  echo "Оновіть облікові дані Learner Lab (AWS Details -> AWS CLI -> у ~/.aws/credentials)"; exit 1; }
+  echo "Потрібно оновити дані Learner Lab"; exit 1; }
 : > "$STATE"
 save ACCOUNT_ID "$ACCOUNT_ID"
 
@@ -40,7 +40,7 @@ BUCKET="$PREFIX-$ACCOUNT_ID-$(openssl rand -hex 3)"
 save BUCKET "$BUCKET"
 
 SSH_CIDR="${SSH_CIDR:-$(curl -s https://checkip.amazonaws.com | tr -d '[:space:]')/32}"
-log "SSH (порт 22) буде відкрито лише для $SSH_CIDR"
+log "SSH порт 22 буде відкрито лише для $SSH_CIDR"
 
 # ---- мережа ----------------------------------------------------------
 VPC_ID=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
@@ -71,7 +71,7 @@ fi
 save KEY_FILE "$KEY_FILE"
 
 # ---- security groups -----------------------------------------------------
-mk_sg() {  # name, description
+mk_sg() {
   aws ec2 create-security-group --group-name "$1" --description "$2" --vpc-id "$VPC_ID" \
     --tag-specifications "ResourceType=security-group,Tags=[{Key=Project,Value=$PREFIX},{Key=Name,Value=$1}]" \
     --query GroupId --output text
@@ -106,7 +106,7 @@ aws rds create-db-instance --db-instance-identifier "$PREFIX-db" \
   --db-subnet-group-name "$PREFIX-subnets" --vpc-security-group-ids "$SG_RDS" \
   --no-multi-az --no-publicly-accessible --backup-retention-period 0 \
   --no-deletion-protection --tags Key=Project,Value=$PREFIX >/dev/null
-log "RDS створюється (5-10 хв)..."
+log "RDS створюється"
 aws rds wait db-instance-available --db-instance-identifier "$PREFIX-db"
 DB_HOST=$(aws rds describe-db-instances --db-instance-identifier "$PREFIX-db" \
           --query 'DBInstances[0].Endpoint.Address' --output text)
@@ -174,7 +174,7 @@ launch() {  # name svc port sg extra
   rm -f "$ud"
 }
 
-# ---- інстанси: Склад і Банк, потім Магазин (йому потрібні їхні приватні IP) ---
+# ---- інстанси: Склад і Банк, потім Магазин ---
 ID_WH=$(launch "$PREFIX-warehouse" warehouse 8081 "$SG_WH" ""); save ID_WH "$ID_WH"
 ID_BANK=$(launch "$PREFIX-bank" bank 8082 "$SG_BANK" ""); save ID_BANK "$ID_BANK"
 aws ec2 wait instance-running --instance-ids "$ID_WH" "$ID_BANK"
@@ -193,7 +193,7 @@ save SHOP_URL "http://$SHOP_IP:8080"
 log "EC2: shop=$SHOP_IP warehouse=$WH_IP bank=$BANK_IP"
 
 # ---- чекаємо, поки сервіси встановляться й запустяться ------------------------
-log "Очікування запуску сервісів (user data: ~3-5 хв)..."
+log "Очікування запуску сервісів"
 contains() { local r; r=$(curl -s -m "$3" ${4:+-X "$4"} "$1" || true); [[ "$r" == *"$2"* ]]; }
 HEALTHY=0
 for i in $(seq 1 90); do
@@ -201,13 +201,13 @@ for i in $(seq 1 90); do
   sleep 10
 done
 [ "$HEALTHY" = 1 ] || {
-  echo "Магазин не відповів. Діагностика: ./ssh.sh shop 'sudo tail -50 /var/log/lab6-init.log; sudo journalctl -u shop -n 50'"; exit 1; }
+  echo "Магазин не відповів."; exit 1; }
 RESET_OK=0
 for i in $(seq 1 30); do
   if contains "http://$SHOP_IP:8080/admin/reset" ok 20 POST; then RESET_OK=1; break; fi
   sleep 10
 done
-[ "$RESET_OK" = 1 ] || { echo "POST /admin/reset не пройшов - перевірте Склад і Банк (./ssh.sh warehouse ...)"; exit 1; }
+[ "$RESET_OK" = 1 ] || { echo "POST /admin/reset не пройшов"; exit 1; }
 
 cat <<EOF
 
@@ -215,7 +215,5 @@ cat <<EOF
 Магазин:  http://$SHOP_IP:8080      (curl http://$SHOP_IP:8080/state)
 SSH:      ./ssh.sh shop|warehouse|bank
 S3:       s3://$BUCKET
-Сценарії: ../tools/run_scenarios.sh all
-Видалити: ./down.sh
 ================================================
 EOF

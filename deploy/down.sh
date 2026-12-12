@@ -4,6 +4,7 @@
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")"
+aws() { command aws "$@" | tr -d '\r'; }   # aws.exe у Git Bash друкує CRLF
 export AWS_DEFAULT_REGION=us-east-1
 export AWS_PAGER=""
 PREFIX=lab6

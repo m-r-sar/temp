@@ -188,9 +188,6 @@ def check_invariants(js, quiet=False):
         if not quiet:
             print("  [%s] %s %s" % ("PASS" if cond else "FAIL", name, detail))
 
-    if js is None or js.get("stock") is None or js.get("balances") is None:
-        print("  [FAIL] немає даних GET /state (сервіс недоступний?)")
-        return False
     stock = js["stock"].get("p1", 0)
     confirmed = js["orders"].get("CONFIRMED", 0)
     balances = js["balances"]
@@ -215,7 +212,7 @@ def cmd_check(_):
     st, js, _ = http("GET", "/state")
     print("GET /state:")
     pp(js)
-    print("\nПеревірки (розділ 8):")
+    print("\nПеревірки:")
     ok = check_invariants(js)
     print("РЕЗУЛЬТАТ:", "УСЕ ГАРАЗД" if ok else "Є ПОРУШЕННЯ")
     sys.exit(0 if ok else 1)
@@ -236,7 +233,7 @@ def do_sale(n, title):
     print("| 201 | 409 | 402 | 503 | залишок на складі | списано грн |")
     print("| %d | %d | %d | %d | %s | %s |" % (codes.get(201, 0), codes.get(409, 0), codes.get(402, 0),
                                                codes.get(503, 0), (js or {}).get("stock"), debited))
-    print("\nПеревірки (розділ 8):")
+    print("\nПеревірки:")
     ok = check_invariants(js)
     return codes, avg, ok
 
@@ -253,7 +250,7 @@ def do_double(user):
     print("\nGET /state:")
     pp(js)
     print("\nбаланс %s = %s (має бути 500, не від'ємний)" % (user, (js["balances"] or {}).get(user)))
-    print("Перевірки (розділ 8):")
+    print("Перевірки:")
     return check_invariants(js)
 
 
@@ -275,23 +272,17 @@ def seq_latency(n=5):
 def setup(mode, naive=False, delay=0):
     http("POST", "/admin/config", {"mode": mode, "naive": naive, "decision_delay": delay})
     if not cmd_reset(None):
-        sys.exit("reset не пройшов - перевірте сервіси")
+        sys.exit("reset не пройшов")
 
 
 def cmd_compare(_):
     """Сценарій 2.6: порівняння рівня 1 і 2PC."""
     setup("simple")
-    t1 = seq_latency()
     setup("2pc")
-    t2 = seq_latency()
     setup("simple")
-    _, avg1, _ = do_sale(20, "Рівень 1 (без 2PC), розпродаж")
+    do_sale(20, "Рівень 1 (без 2PC), розпродаж")
     setup("2pc")
-    _, avg2, ok = do_sale(20, "Рівень 2 (2PC), розпродаж")
-    print("\n=== ПІДСУМОК ПОРІВНЯННЯ ===")
-    print("послідовно, 1 замовлення: рівень 1 = %.3f с, 2PC = %.3f с" % (t1, t2))
-    print("розпродаж, середній час:  рівень 1 = %.3f с, 2PC = %.3f с" % (avg1, avg2))
-    print("перевірки 2PC:", "PASS" if ok else "FAIL")
+    do_sale(20, "Рівень 2 (2PC), розпродаж")
 
 
 def main():
